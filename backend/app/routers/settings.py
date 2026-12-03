@@ -32,7 +32,7 @@ class SettingsUpdateRequest(BaseModel):
   kaggle_worker_dir: Optional[str] = None
 
 @router.get("", response_model=SettingsResponse)
-def get_system_settings(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_system_settings(db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
     """Retrieves current user's settings, masking the Kaggle key for security."""
     # Load defaults
     username = settings.KAGGLE_USERNAME
@@ -96,18 +96,20 @@ def get_system_settings(db: Session = Depends(get_db), current_user: User = Depe
     )
 
 @router.post("", response_model=dict)
-def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
     """Saves updated Kaggle settings in the database for the user."""
     from app.utils.ids import generate_id
     def save_setting(key: str, val: Optional[str]):
         if val is None:
             return
-        entry = db.query(UserSetting).filter(UserSetting.user_id == current_user.id, UserSetting.key == key).first()
-        if not entry:
+        entries = db.query(UserSetting).filter(UserSetting.user_id == current_user.id, UserSetting.key == key).all()
+        if not entries:
             entry = UserSetting(id=generate_id("us"), user_id=current_user.id, key=key, value=str(val))
             db.add(entry)
         else:
-            entry.value = str(val)
+            entries[0].value = str(val)
+            for extra in entries[1:]:
+                db.delete(extra)
 
     try:
         save_setting("kaggle_username", payload.kaggle_username)
@@ -129,9 +131,8 @@ def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends
         )
 
 @router.post("/test-kaggle", response_model=dict)
-def test_kaggle_connection(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def test_kaggle_connection(db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
     """Tests the connection to Kaggle API using the saved credentials for the user."""
-    import os
     import sys
     import subprocess
     from app.services.kaggle_orchestrator import KaggleOrchestrator
@@ -144,11 +145,7 @@ def test_kaggle_connection(db: Session = Depends(get_db), current_user: User = D
             "message": "Cấu hình Kaggle Username hoặc API Key đang để trống."
         }
         
-    env = os.environ.copy()
-    env["KAGGLE_USERNAME"] = username
-    env["KAGGLE_KEY"] = key
-    env["KAGGLE_API_TOKEN"] = key
-    env["PYTHONUTF8"] = "1"
+    env = KaggleOrchestrator.build_kaggle_env(username, key)
     
     # Run using sys.executable -c entrypoint to prevent Windows PATH lookup errors and module errors
     cmd = [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "list", "--mine", "--page-size", "1"]
@@ -224,11 +221,7 @@ def push_notebook_to_kaggle(db: Session = Depends(get_db), current_user: User = 
                 pass
                 
         # Prepare the environment with credentials
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = KaggleOrchestrator.build_kaggle_env(username, key)
 
         # Map accelerator
         mapped_acc = "NvidiaTeslaT4"
@@ -308,12 +301,7 @@ def push_dubbing_notebook_to_kaggle(db: Session = Depends(get_db), current_user:
     try:
         worker_dir = DubbingNotebookBuilder.prepare_all(db=db, user_id=current_user.id)
         username, key, _, _ = KaggleOrchestrator.get_credentials(db, current_user.id)
-        
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = KaggleOrchestrator.build_kaggle_env(username, key)
 
         dubbing_slug = f"{username}/omnivoice-dubbing-worker"
         cmd = [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "push", "-p", os.path.abspath(worker_dir), "--timeout", "3600", "--accelerator", "NvidiaTeslaT4"]

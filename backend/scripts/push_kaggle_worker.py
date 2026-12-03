@@ -28,11 +28,7 @@ def main():
     print(f"Push Timeout: {timeout} seconds")
     
     # Prepare subprocess environment
-    env = os.environ.copy()
-    env["KAGGLE_USERNAME"] = username
-    env["KAGGLE_KEY"] = key
-    env["KAGGLE_API_TOKEN"] = key
-    env["PYTHONUTF8"] = "1"
+    env = KaggleOrchestrator.build_kaggle_env(username, key)
     
     # Construct CLI command
     cmd = [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "push", "-p", worker_dir_abs, "--timeout", str(timeout)]

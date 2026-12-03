@@ -1,10 +1,101 @@
 import os
 import subprocess
+import tempfile
 import threading
 from datetime import datetime
 from app.config import settings
 
 class KaggleOrchestrator:
+    @staticmethod
+    def build_kaggle_env(username: str, key: str) -> dict:
+        """
+        Builds a clean subprocess environment for Kaggle CLI >= 2.2.x (kagglesdk).
+        - For KGAT_* Personal Access / OAuth tokens: sets KAGGLE_API_TOKEN=key (Bearer auth).
+        - For 32-char hex kaggle.json API keys: points KAGGLE_API_TOKEN to an empty sentinel file
+          so kagglesdk neither sends a hex key as a Bearer token nor reads stale ~/.kaggle/access_token,
+          authenticating strictly via (KAGGLE_USERNAME, KAGGLE_KEY) Basic Auth.
+        """
+        env = os.environ.copy()
+        clean_user = (username or "").strip()
+        clean_key = (key or "").strip()
+        env["KAGGLE_USERNAME"] = clean_user
+        env["KAGGLE_KEY"] = clean_key
+        env["PYTHONUTF8"] = "1"
+        if clean_key.startswith("KGAT_"):
+            env["KAGGLE_API_TOKEN"] = clean_key
+        else:
+            empty_pat_path = os.path.join(tempfile.gettempdir(), "omnivoice_no_kaggle_pat.empty")
+            try:
+                if not os.path.exists(empty_pat_path) or os.path.getsize(empty_pat_path) > 0:
+                    with open(empty_pat_path, "w", encoding="utf-8") as f:
+                        f.write("")
+                env["KAGGLE_API_TOKEN"] = empty_pat_path
+            except Exception:
+                env.pop("KAGGLE_API_TOKEN", None)
+        return env
+
+    @staticmethod
+    def sync_env_credentials_and_dedup(db) -> bool:
+        """
+        1. Deduplicates any duplicate (user_id, key) rows in UserSetting caused by historical DB salvage.
+        2. When KAGGLE_KEY in environment/Secrets changes (differs from last_synced_env_kaggle_key),
+           propagates the new KAGGLE_USERNAME and KAGGLE_KEY into SystemSetting and admin UserSetting
+           without overwriting subsequent Web UI edits on normal container restarts.
+        """
+        from app.models import SystemSetting, UserSetting, User
+        from app.utils.ids import generate_id
+
+        changed = False
+        seen_pairs: dict[tuple[str, str], UserSetting] = {}
+        for row in db.query(UserSetting).all():
+            pair = (row.user_id, row.key)
+            if pair not in seen_pairs:
+                seen_pairs[pair] = row
+            else:
+                db.delete(row)
+                changed = True
+
+        if changed:
+            db.flush()
+
+        env_key = (settings.KAGGLE_KEY or "").strip()
+        env_user = (settings.KAGGLE_USERNAME or "").strip()
+        if env_key:
+            marker = db.query(SystemSetting).filter(SystemSetting.key == "last_synced_env_kaggle_key").first()
+            last_synced = (marker.value or "").strip() if marker else ""
+            if env_key != last_synced:
+                def _upsert_sys(k: str, v: str):
+                    s = db.query(SystemSetting).filter(SystemSetting.key == k).first()
+                    if s:
+                        s.value = v
+                    else:
+                        db.add(SystemSetting(key=k, value=v))
+
+                _upsert_sys("kaggle_key", env_key)
+                if env_user:
+                    _upsert_sys("kaggle_username", env_user)
+
+                for adm in db.query(User).filter(User.is_admin == True).all():
+                    uk = seen_pairs.get((adm.id, "kaggle_key"))
+                    if uk:
+                        uk.value = env_key
+                    else:
+                        db.add(UserSetting(id=generate_id("us"), user_id=adm.id, key="kaggle_key", value=env_key))
+                    if env_user:
+                        uu = seen_pairs.get((adm.id, "kaggle_username"))
+                        if uu:
+                            uu.value = env_user
+                        else:
+                            db.add(UserSetting(id=generate_id("us"), user_id=adm.id, key="kaggle_username", value=env_user))
+
+                _upsert_sys("last_synced_env_kaggle_key", env_key)
+                changed = True
+                print("[KaggleOrchestrator] Synced updated KAGGLE_KEY environment secret to SystemSetting and admin UserSetting.")
+
+        if changed:
+            db.commit()
+        return changed
+
     @staticmethod
     def get_credentials(db=None, user_id=None) -> tuple[str, str, str, str]:
         """Resolves credentials, checking database override settings then env configurations."""
@@ -136,11 +227,7 @@ class KaggleOrchestrator:
         import sys
         if os.environ.get("APP_ENV") == "testing" or not username or not key or not slug:
             return ""
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = cls.build_kaggle_env(username, key)
         try:
             res = subprocess.run(
                 [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "status", f"{username}/{slug}"],
@@ -261,11 +348,7 @@ class KaggleOrchestrator:
                     KaggleNotebookBuilder.prepare_all(job={"worker_id": slot, "user_id": user_id}, db=db, is_daemon=True, user_id=user_id)
                     WorkerSessionService.register_worker(db, slot, "booting", "Pre-warming Kaggle GPU worker...")
 
-                    env = os.environ.copy()
-                    env["KAGGLE_USERNAME"] = username
-                    env["KAGGLE_KEY"] = key
-                    env["KAGGLE_API_TOKEN"] = key
-                    env["PYTHONUTF8"] = "1"
+                    env = cls.build_kaggle_env(username, key)
                     import sys
                     cmd = [
                         sys.executable, "-c", "from kaggle.cli import main; main()",
@@ -310,11 +393,7 @@ class KaggleOrchestrator:
         username, key, _, _ = cls.get_credentials(None, user_id)
         if not username or not key:
             return
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = cls.build_kaggle_env(username, key)
         purged = []
         for s_name in slugs:
             k_ref = f"{username}/{s_name}"
@@ -732,11 +811,7 @@ class KaggleOrchestrator:
             return
 
         # Prepare CLI environment with credentials
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = cls.build_kaggle_env(username, key)
 
         # Resolve accelerator and timeout settings
         accelerator = settings.KAGGLE_ACCELERATOR
@@ -834,11 +909,7 @@ class KaggleOrchestrator:
         else:
             kernel_ref = f"{username}/omnivoice-worker-1"
 
-        env = os.environ.copy()
-        env["KAGGLE_USERNAME"] = username
-        env["KAGGLE_KEY"] = key
-        env["KAGGLE_API_TOKEN"] = key
-        env["PYTHONUTF8"] = "1"
+        env = cls.build_kaggle_env(username, key)
 
         import sys
         cmd = [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "status", kernel_ref]
@@ -939,11 +1010,7 @@ class KaggleOrchestrator:
 
         try:
             username, key, kernel_ref, _ = KaggleOrchestrator.get_credentials(db)
-            env = os.environ.copy()
-            env["KAGGLE_USERNAME"] = username
-            env["KAGGLE_KEY"] = key
-            env["KAGGLE_API_TOKEN"] = key
-            env["PYTHONUTF8"] = "1"
+            env = KaggleOrchestrator.build_kaggle_env(username, key)
 
             import sys
             cmd = [sys.executable, "-c", "from kaggle.cli import main; main()", "kernels", "status", kernel_ref]

@@ -220,6 +220,10 @@ async def lifespan(app: FastAPI):
             db.add(default_profile)
             db.commit()
             print("[Main] Default LLM Profile seeded and activated.")
+
+        if settings.APP_ENV != "testing":
+            from app.services.kaggle_orchestrator import KaggleOrchestrator
+            KaggleOrchestrator.sync_env_credentials_and_dedup(db)
     except Exception as e:
         print(f"[Main ERROR] Failed to seed default admin or LLM profile: {e}")
     finally:

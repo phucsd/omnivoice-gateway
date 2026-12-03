@@ -607,4 +607,64 @@ def test_python311_eager_annotations_across_app_modules():
                         annotationlib.get_annotations(meth, format=annotationlib.Format.VALUE)
 
 
+def test_build_kaggle_env_handles_legacy_hex_and_kgat_tokens():
+    hex_env = KaggleOrchestrator.build_kaggle_env("demo_user", "0123456789abcdef0123456789abcdef")
+    assert hex_env["KAGGLE_USERNAME"] == "demo_user"
+    assert hex_env["KAGGLE_KEY"] == "0123456789abcdef0123456789abcdef"
+    # Must NOT pass 32-char hex key as Bearer KAGGLE_API_TOKEN; must point to empty sentinel file
+    assert hex_env["KAGGLE_API_TOKEN"] != "0123456789abcdef0123456789abcdef"
+    assert os.path.exists(hex_env["KAGGLE_API_TOKEN"])
+    assert os.path.getsize(hex_env["KAGGLE_API_TOKEN"]) == 0
+
+    pat_env = KaggleOrchestrator.build_kaggle_env("demo_user", "KGAT_abcdef1234567890")
+    assert pat_env["KAGGLE_USERNAME"] == "demo_user"
+    assert pat_env["KAGGLE_KEY"] == "KGAT_abcdef1234567890"
+    assert pat_env["KAGGLE_API_TOKEN"] == "KGAT_abcdef1234567890"
+
+
+def test_sync_env_credentials_deduplicates_and_preserves_ui_edits(db, monkeypatch):
+    from app.config import settings
+    from app.models import User, UserSetting, SystemSetting
+
+    admin = User(
+        id="usr_adm1",
+        username="admin@test.local",
+        email="admin@test.local",
+        hashed_password="x",
+        is_admin=True,
+        is_approved=True,
+        is_verified=True,
+    )
+    db.add(admin)
+    # Insert duplicate stale UserSetting rows like historical salvage produced
+    db.add_all([
+        UserSetting(id="us_1", user_id="usr_adm1", key="kaggle_key", value="KGAT_old_dead"),
+        UserSetting(id="us_2", user_id="usr_adm1", key="kaggle_key", value="stale_second_key"),
+        UserSetting(id="us_3", user_id="usr_adm1", key="kaggle_username", value="old_user"),
+        UserSetting(id="us_4", user_id="usr_adm1", key="kaggle_username", value="bilgu"),
+    ])
+    db.commit()
+
+    monkeypatch.setattr(settings, "KAGGLE_USERNAME", "new_kaggle_user")
+    monkeypatch.setattr(settings, "KAGGLE_KEY", "abcdef0123456789abcdef0123456789")
+
+    assert KaggleOrchestrator.sync_env_credentials_and_dedup(db) is True
+    assert db.query(UserSetting).filter_by(user_id="usr_adm1", key="kaggle_key").count() == 1
+    assert db.query(UserSetting).filter_by(user_id="usr_adm1", key="kaggle_username").count() == 1
+    u, k, _, _ = KaggleOrchestrator.get_credentials(db, "usr_adm1")
+    assert u == "new_kaggle_user"
+    assert k == "abcdef0123456789abcdef0123456789"
+
+    # Simulate subsequent Web UI edit without changing env secret: restart sync must NOT overwrite Web UI edit
+    row = db.query(UserSetting).filter_by(user_id="usr_adm1", key="kaggle_key").first()
+    row.value = "ui_updated_key_9999"
+    db.commit()
+
+    assert KaggleOrchestrator.sync_env_credentials_and_dedup(db) is False
+    _, k_after, _, _ = KaggleOrchestrator.get_credentials(db, "usr_adm1")
+    assert k_after == "ui_updated_key_9999"
+    assert db.query(SystemSetting).filter_by(key="last_synced_env_kaggle_key").first().value == "abcdef0123456789abcdef0123456789"
+
+
+
 
