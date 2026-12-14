@@ -20,6 +20,10 @@ class SettingsResponse(BaseModel):
   kaggle_worker_dir: str
   worker_mode: str
   ui_layout: str
+  modal_token_id: str = ""
+  modal_token_secret_configured: bool = False
+  modal_app_name: str = "omnivoice-modal-worker"
+  modal_gpu: str = "L4"
 
 class SettingsUpdateRequest(BaseModel):
   kaggle_username: Optional[str] = None
@@ -30,6 +34,11 @@ class SettingsUpdateRequest(BaseModel):
   kaggle_accelerator: Optional[str] = None
   kaggle_timeout_seconds: Optional[int] = None
   kaggle_worker_dir: Optional[str] = None
+  worker_mode: Optional[str] = None
+  modal_token_id: Optional[str] = None
+  modal_token_secret: Optional[str] = None
+  modal_app_name: Optional[str] = None
+  modal_gpu: Optional[str] = None
 
 @router.get("", response_model=SettingsResponse)
 def get_system_settings(db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
@@ -78,9 +87,12 @@ def get_system_settings(db: Session = Depends(get_db), current_user: User = Depe
     wm_entry = db.query(SystemSetting).filter(SystemSetting.key == "worker_mode").first()
     effective_worker_mode = (
         wm_entry.value.strip()
-        if (wm_entry and wm_entry.value.strip() in ("mock", "kaggle"))
+        if (wm_entry and wm_entry.value.strip() in ("mock", "kaggle", "modal", "auto"))
         else settings.WORKER_MODE
     )
+
+    from app.services.modal_orchestrator import ModalOrchestrator
+    m_tid, m_tsec, m_app, m_gpu = ModalOrchestrator.get_credentials(db, current_user.id)
 
     return SettingsResponse(
         kaggle_username=username,
@@ -92,12 +104,16 @@ def get_system_settings(db: Session = Depends(get_db), current_user: User = Depe
         kaggle_timeout_seconds=timeout_seconds,
         kaggle_worker_dir=worker_dir,
         worker_mode=effective_worker_mode,
-        ui_layout=ui_layout
+        ui_layout=ui_layout,
+        modal_token_id=m_tid,
+        modal_token_secret_configured=bool(m_tsec),
+        modal_app_name=m_app,
+        modal_gpu=m_gpu,
     )
 
 @router.post("", response_model=dict)
 def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
-    """Saves updated Kaggle settings in the database for the user."""
+    """Saves updated Kaggle & Modal settings in the database for the user (and SystemSetting if admin)."""
     from app.utils.ids import generate_id
     def save_setting(key: str, val: Optional[str]):
         if val is None:
@@ -111,7 +127,28 @@ def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends
             for extra in entries[1:]:
                 db.delete(extra)
 
+    def save_sys_setting(key: str, val: Optional[str]):
+        if val is None:
+            return
+        s_row = db.query(SystemSetting).filter(SystemSetting.key == key).first()
+        if not s_row:
+            db.add(SystemSetting(key=key, value=str(val)))
+        else:
+            s_row.value = str(val)
+
     try:
+        if payload.worker_mode is not None:
+            if payload.worker_mode not in ("mock", "kaggle", "modal", "auto"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="worker_mode phải thuộc ('mock', 'kaggle', 'modal', 'auto').",
+                )
+            if not current_user.is_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Chỉ Quản trị viên mới được phép thay đổi chế độ Worker toàn hệ thống.",
+                )
+
         save_setting("kaggle_username", payload.kaggle_username)
         save_setting("kaggle_key", payload.kaggle_key)
         save_setting("kaggle_kernel_ref", payload.kaggle_kernel_ref)
@@ -119,10 +156,47 @@ def update_system_settings(payload: SettingsUpdateRequest, db: Session = Depends
         save_setting("kaggle_kernel_title", payload.kaggle_kernel_title)
         save_setting("kaggle_accelerator", payload.kaggle_accelerator)
         save_setting("kaggle_timeout_seconds", payload.kaggle_timeout_seconds)
+
+        save_setting("modal_token_id", payload.modal_token_id)
+        save_setting("modal_token_secret", payload.modal_token_secret)
+        save_setting("modal_app_name", payload.modal_app_name)
+        save_setting("modal_gpu", payload.modal_gpu)
+
         if current_user.is_admin:
             save_setting("kaggle_worker_dir", payload.kaggle_worker_dir)
+            save_sys_setting("modal_token_id", payload.modal_token_id)
+            save_sys_setting("modal_token_secret", payload.modal_token_secret)
+            save_sys_setting("modal_app_name", payload.modal_app_name)
+            save_sys_setting("modal_gpu", payload.modal_gpu)
+            if payload.worker_mode is not None:
+                save_sys_setting("worker_mode", payload.worker_mode)
+                if settings.APP_ENV != "testing":
+                    settings.WORKER_MODE = payload.worker_mode
+                    from app.services.mock_worker import MockWorker
+                    from app.services.kaggle_orchestrator import KaggleOrchestrator
+                    from app.services.modal_orchestrator import ModalOrchestrator
+                    if payload.worker_mode == "mock":
+                        KaggleOrchestrator.stop_queue_runner()
+                        ModalOrchestrator.stop_queue_runner()
+                        MockWorker.start()
+                    elif payload.worker_mode == "modal":
+                        MockWorker.stop()
+                        KaggleOrchestrator.stop_queue_runner()
+                        ModalOrchestrator.start_queue_runner()
+                    elif payload.worker_mode == "auto":
+                        MockWorker.stop()
+                        KaggleOrchestrator.start_queue_runner()
+                        ModalOrchestrator.start_queue_runner()
+                    else:
+                        MockWorker.stop()
+                        ModalOrchestrator.stop_queue_runner()
+                        KaggleOrchestrator.start_queue_runner()
+
         db.commit()
         return {"status": "success", "message": "Cập nhật cấu hình thành công."}
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(
@@ -384,5 +458,33 @@ def reset_kaggle_workers(
         "success": True,
         "message": "Đã hủy các phiên GPU Worker Kaggle đang chạy và làm sạch trạng thái WorkerSession.",
     }
+
+
+@router.post("/test-modal", response_model=dict)
+def test_modal_connection(db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
+    """Tests Modal API token authentication and checks whether the OmniVoice GPU Snapshot worker is deployed."""
+    from app.services.modal_orchestrator import ModalOrchestrator
+
+    return ModalOrchestrator.test_connection(db, current_user.id)
+
+
+@router.post("/deploy-modal", response_model=dict)
+def deploy_modal_worker(db: Session = Depends(get_db), current_user: User = Depends(get_user_or_api_key)):
+    """Deploys the GPU-Snapshotted OmniVoice Worker App to the configured Modal workspace."""
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ Quản trị viên mới có quyền triển khai Modal GPU Worker.",
+        )
+    from app.services.modal_orchestrator import ModalOrchestrator
+
+    result = ModalOrchestrator.deploy_worker(db, current_user.id)
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=result.get("message") or "Triển khai Modal Worker thất bại.",
+        )
+    return result
+
 
 

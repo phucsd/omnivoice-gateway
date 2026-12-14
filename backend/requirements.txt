@@ -17,3 +17,4 @@ yt-dlp[default,curl-cffi]>=2026.10.26
 curl_cffi>=0.7.0
 yt-dlp-youtube-oauth2
 scipy>=1.10.0
+modal>=1.0.0

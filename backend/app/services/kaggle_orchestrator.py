@@ -262,7 +262,25 @@ class KaggleOrchestrator:
 
     @classmethod
     def ensure_worker_running(cls, db=None):
-        """Ensures background queue runner is active and wakes it immediately."""
+        """Ensures the configured background worker orchestrator (Kaggle, Modal, or Auto Hybrid) is active."""
+        if os.environ.get("APP_ENV") == "testing":
+            cls.start_queue_runner()
+            cls.notify_new_job()
+            return
+
+        from app.services.modal_orchestrator import ModalOrchestrator
+
+        mode = ModalOrchestrator.get_effective_worker_mode(db)
+        if mode == "modal":
+            ModalOrchestrator.ensure_worker_running(db)
+            return
+        if mode == "auto":
+            ModalOrchestrator.ensure_worker_running(db)
+            if cls.is_configured(db):
+                cls.start_queue_runner()
+                cls.notify_new_job()
+            return
+
         cls.start_queue_runner()
         cls.notify_new_job()
 
@@ -508,8 +526,8 @@ class KaggleOrchestrator:
     @classmethod
     def start_queue_runner(cls):
         """Starts the background queue runner if it is not already running."""
-        if settings.WORKER_MODE != "kaggle" or os.environ.get("APP_ENV") == "testing":
-            print("[KaggleOrchestrator] Not in 'kaggle' mode or in testing env. Queue runner skipped.")
+        if settings.WORKER_MODE not in ("kaggle", "auto") or os.environ.get("APP_ENV") == "testing":
+            print("[KaggleOrchestrator] Not in 'kaggle'/'auto' mode or in testing env. Queue runner skipped.")
             return
 
         if cls._runner_thread and cls._runner_thread.is_alive():

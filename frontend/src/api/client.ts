@@ -280,6 +280,10 @@ export interface SystemSettingsResponse {
   llm_model?: string;
   llm_custom_endpoint?: string;
   llm_thinking_effort?: string;
+  modal_token_id?: string;
+  modal_token_secret?: string;
+  modal_app_name?: string;
+  modal_gpu?: string;
 }
 
 export interface SystemSettingsUpdateRequest {
@@ -307,6 +311,10 @@ export interface SystemSettingsUpdateRequest {
   llm_model?: string;
   llm_custom_endpoint?: string;
   llm_thinking_effort?: string;
+  modal_token_id?: string;
+  modal_token_secret?: string;
+  modal_app_name?: string;
+  modal_gpu?: string;
 }
 
 export interface PaginatedJobsResponse {
@@ -642,6 +650,18 @@ export const api = {
 
   pushNotebook: async (): Promise<{ success: boolean; message: string; url?: string }> => {
     return request<{ success: boolean; message: string; url?: string }>("/v1/settings/push-notebook", {
+      method: "POST",
+    });
+  },
+
+  testModalConnection: async (): Promise<{ success: boolean; deployed?: boolean; message: string }> => {
+    return request<{ success: boolean; deployed?: boolean; message: string }>("/v1/settings/test-modal", {
+      method: "POST",
+    });
+  },
+
+  deployModalWorker: async (): Promise<{ success: boolean; message: string; url?: string; app_name?: string; gpu?: string }> => {
+    return request<{ success: boolean; message: string; url?: string; app_name?: string; gpu?: string }>("/v1/settings/deploy-modal", {
       method: "POST",
     });
   },
@@ -1428,6 +1448,10 @@ export interface SystemSettings {
   kaggle_worker_dir: string;
   worker_mode: string;
   ui_layout: string;
+  modal_token_id?: string;
+  modal_token_secret_configured?: boolean;
+  modal_app_name?: string;
+  modal_gpu?: string;
 }
 
 export interface SettingsUpdateRequest {
@@ -1439,6 +1463,11 @@ export interface SettingsUpdateRequest {
   kaggle_accelerator?: string;
   kaggle_timeout_seconds?: number;
   kaggle_worker_dir?: string;
+  worker_mode?: string;
+  modal_token_id?: string;
+  modal_token_secret?: string;
+  modal_app_name?: string;
+  modal_gpu?: string;
 }
 
 export interface SubtitleSegment {

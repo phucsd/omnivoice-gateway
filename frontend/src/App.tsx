@@ -87,7 +87,7 @@ function getAgentOrbState(
       colorClass: "bg-muted-foreground",
       pulseClass: "",
       label: "GPU Agent: Chưa thiết lập",
-      desc: "Cần cấu hình Kaggle",
+      desc: "Cần cấu hình Modal hoặc Kaggle",
     };
   }
   if (kaggleStatus === "error") {
@@ -95,7 +95,7 @@ function getAgentOrbState(
       colorClass: "bg-destructive",
       pulseClass: "animate-orb-red",
       label: "GPU Agent: Lỗi kết nối",
-      desc: "Kiểm tra thông số Kaggle",
+      desc: "Kiểm tra thông số GPU Worker",
     };
   }
   return {
@@ -244,11 +244,15 @@ function App() {
     try {
       const res = await api.getSettings();
       setUiLayout(res.ui_layout === "classic" ? "classic" : "modern");
-      if (!res.kaggle_username || !res.kaggle_key_configured) {
-        setKaggleStatus("unconfigured");
-      } else {
-        setKaggleStatus("connected");
-      }
+      const kaggleOk = Boolean(res.kaggle_username && res.kaggle_key_configured);
+      const modalOk = Boolean(res.modal_token_id && res.modal_token_secret_configured);
+      const mode = res.worker_mode || "kaggle";
+      const isConfigured =
+        mode === "mock" ||
+        (mode === "modal" && modalOk) ||
+        (mode === "kaggle" && kaggleOk) ||
+        (mode === "auto" && (modalOk || kaggleOk));
+      setKaggleStatus(isConfigured ? "connected" : "unconfigured");
     } catch (err) {
       console.error("Lỗi lấy cấu hình hệ thống:", err);
     }

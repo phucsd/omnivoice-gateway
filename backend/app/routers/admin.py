@@ -367,6 +367,10 @@ class SystemSettingsResponse(BaseModel):
     llm_model: str
     llm_custom_endpoint: str
     llm_thinking_effort: str
+    modal_token_id: str = ""
+    modal_token_secret: str = ""
+    modal_app_name: str = "omnivoice-modal-worker"
+    modal_gpu: str = "L4"
 
 class SystemSettingsUpdateRequest(BaseModel):
     worker_mode: Optional[str] = None
@@ -393,6 +397,10 @@ class SystemSettingsUpdateRequest(BaseModel):
     llm_model: Optional[str] = None
     llm_custom_endpoint: Optional[str] = None
     llm_thinking_effort: Optional[str] = None
+    modal_token_id: Optional[str] = None
+    modal_token_secret: Optional[str] = None
+    modal_app_name: Optional[str] = None
+    modal_gpu: Optional[str] = None
 
 class AdminStatsResponse(BaseModel):
     total_users: int
@@ -642,6 +650,10 @@ def get_system_settings_admin(
     llm_model = get_setting("llm_model", settings.LLM_MODEL)
     llm_custom_endpoint = get_setting("llm_custom_endpoint", settings.LLM_CUSTOM_ENDPOINT)
     llm_thinking_effort = get_setting("llm_thinking_effort", settings.LLM_THINKING_EFFORT)
+    modal_token_id = get_setting("modal_token_id", settings.MODAL_TOKEN_ID)
+    modal_token_secret = get_setting("modal_token_secret", settings.MODAL_TOKEN_SECRET)
+    modal_app_name = get_setting("modal_app_name", settings.MODAL_APP_NAME)
+    modal_gpu = get_setting("modal_gpu", settings.MODAL_GPU)
 
     return SystemSettingsResponse(
         worker_mode=worker_mode,
@@ -667,7 +679,11 @@ def get_system_settings_admin(
         llm_api_key=_mask_secret(llm_api_key),
         llm_model=llm_model,
         llm_custom_endpoint=llm_custom_endpoint,
-        llm_thinking_effort=llm_thinking_effort
+        llm_thinking_effort=llm_thinking_effort,
+        modal_token_id=modal_token_id,
+        modal_token_secret=_mask_secret(modal_token_secret),
+        modal_app_name=modal_app_name,
+        modal_gpu=modal_gpu,
     )
 
 @router.post("/settings", response_model=dict)
@@ -689,18 +705,32 @@ def update_system_settings_admin(
 
     try:
         if payload.worker_mode is not None:
-            if payload.worker_mode not in ["mock", "kaggle"]:
-                raise HTTPException(status_code=400, detail="worker_mode phải là 'mock' hoặc 'kaggle'.")
+            if payload.worker_mode not in ["mock", "kaggle", "modal", "auto"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="worker_mode phải thuộc ('mock', 'kaggle', 'modal', 'auto').",
+                )
             save_setting("worker_mode", payload.worker_mode)
             if settings.APP_ENV != "testing":
                 settings.WORKER_MODE = payload.worker_mode
                 from app.services.mock_worker import MockWorker
                 from app.services.kaggle_orchestrator import KaggleOrchestrator
+                from app.services.modal_orchestrator import ModalOrchestrator
                 if payload.worker_mode == "mock":
                     KaggleOrchestrator.stop_queue_runner()
+                    ModalOrchestrator.stop_queue_runner()
                     MockWorker.start()
+                elif payload.worker_mode == "modal":
+                    MockWorker.stop()
+                    KaggleOrchestrator.stop_queue_runner()
+                    ModalOrchestrator.start_queue_runner()
+                elif payload.worker_mode == "auto":
+                    MockWorker.stop()
+                    KaggleOrchestrator.start_queue_runner()
+                    ModalOrchestrator.start_queue_runner()
                 else:
                     MockWorker.stop()
+                    ModalOrchestrator.stop_queue_runner()
                     KaggleOrchestrator.start_queue_runner()
             
         if payload.ui_layout is not None:
@@ -761,6 +791,14 @@ def update_system_settings_admin(
             save_setting("llm_custom_endpoint", endpoint_val)
         if payload.llm_thinking_effort is not None:
             save_setting("llm_thinking_effort", payload.llm_thinking_effort)
+        if payload.modal_token_id is not None:
+            save_setting("modal_token_id", payload.modal_token_id.strip())
+        if payload.modal_token_secret is not None and not _is_masked_secret(payload.modal_token_secret):
+            save_setting("modal_token_secret", payload.modal_token_secret.strip())
+        if payload.modal_app_name is not None:
+            save_setting("modal_app_name", payload.modal_app_name.strip())
+        if payload.modal_gpu is not None:
+            save_setting("modal_gpu", payload.modal_gpu.strip())
         
         db.commit()
         return {"status": "success", "message": "Cập nhật cấu hình hệ thống thành công."}

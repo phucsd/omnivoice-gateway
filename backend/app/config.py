@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     )
 
     APP_ENV: str = "production"
-    WORKER_MODE: str = "kaggle"  # "mock" or "kaggle"
+    WORKER_MODE: str = "kaggle"  # "mock", "kaggle", "modal", or "auto"
     SECRET_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRATION_HOURS: int = 24
@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     KAGGLE_ACCELERATOR: str = "NvidiaTeslaT4"
     KAGGLE_TIMEOUT_SECONDS: int = 3600
     KAGGLE_WORKER_DIR: str = "../kaggle_worker"
+
+    # Modal Serverless GPU Worker Settings
+    MODAL_TOKEN_ID: str = ""
+    MODAL_TOKEN_SECRET: str = ""
+    MODAL_APP_NAME: str = "omnivoice-modal-worker"
+    MODAL_GPU: str = "L4"
 
     HF_TOKEN: str = ""
     ENABLE_HF_AUDIO_CDN: bool = False

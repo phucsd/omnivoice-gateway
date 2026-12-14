@@ -223,7 +223,9 @@ async def lifespan(app: FastAPI):
 
         if settings.APP_ENV != "testing":
             from app.services.kaggle_orchestrator import KaggleOrchestrator
+            from app.services.modal_orchestrator import ModalOrchestrator
             KaggleOrchestrator.sync_env_credentials_and_dedup(db)
+            ModalOrchestrator.sync_env_credentials(db)
     except Exception as e:
         print(f"[Main ERROR] Failed to seed default admin or LLM profile: {e}")
     finally:
@@ -236,7 +238,7 @@ async def lifespan(app: FastAPI):
         try:
             from app.models import SystemSetting as _SysSetting
             wm_row = db_wm.query(_SysSetting).filter(_SysSetting.key == "worker_mode").first()
-            if wm_row and wm_row.value.strip() in ("mock", "kaggle"):
+            if wm_row and wm_row.value.strip() in ("mock", "kaggle", "modal", "auto"):
                 effective_worker_mode = wm_row.value.strip()
                 settings.WORKER_MODE = effective_worker_mode
         except Exception:
@@ -244,12 +246,22 @@ async def lifespan(app: FastAPI):
         finally:
             db_wm.close()
 
-    # Start mock background worker if configured
+    # Start background worker orchestrator(s) based on effective_worker_mode
     if effective_worker_mode == "mock":
         print("[Main] Running in MOCK worker mode. Initializing MockWorker background thread...")
         MockWorker.start()
+    elif effective_worker_mode == "modal":
+        print("[Main] Running in MODAL Serverless GPU worker mode. Initializing ModalOrchestrator...")
+        from app.services.modal_orchestrator import ModalOrchestrator
+        ModalOrchestrator.start_queue_runner()
+    elif effective_worker_mode == "auto":
+        print("[Main] Running in AUTO Hybrid (Kaggle + Modal Fallback) worker mode...")
+        from app.services.kaggle_orchestrator import KaggleOrchestrator
+        from app.services.modal_orchestrator import ModalOrchestrator
+        KaggleOrchestrator.start_queue_runner()
+        ModalOrchestrator.start_queue_runner()
     else:
-        print(f"[Main] Running in KAGGLE worker mode. Initializing KaggleOrchestrator queue runner...")
+        print("[Main] Running in KAGGLE worker mode. Initializing KaggleOrchestrator queue runner...")
         from app.services.kaggle_orchestrator import KaggleOrchestrator
         KaggleOrchestrator.start_queue_runner()
         
@@ -275,7 +287,9 @@ async def lifespan(app: FastAPI):
 
     MockWorker.stop()
     from app.services.kaggle_orchestrator import KaggleOrchestrator
+    from app.services.modal_orchestrator import ModalOrchestrator
     KaggleOrchestrator.stop_queue_runner()
+    ModalOrchestrator.stop_queue_runner()
     print("[Main] Gateway shutdown complete.")
 
 

@@ -966,7 +966,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBack, onSettin
                 className="bg-card border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none focus:border-primary cursor-pointer"
               >
                 <option value="mock">Chạy Giả lập (Mock Mode - Không tốn tài nguyên GPU)</option>
-                <option value="kaggle">Chạy Thật (Kaggle GPU Worker Mode)</option>
+                <option value="modal">Chạy Thật — Modal Serverless GPU (GPU Snapshot siêu tốc ~3-5s)</option>
+                <option value="auto">Tự động Hybrid (Ưu tiên Kaggle rảnh, tự chuyển sang Modal khi kẹt hàng đợi)</option>
+                <option value="kaggle">Chạy Thật — Kaggle GPU Worker (Miễn phí 30h/tuần)</option>
               </select>
             </div>
 
